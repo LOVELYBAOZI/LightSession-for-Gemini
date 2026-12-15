@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>LightSession for Gemini</title>
+  <link rel="stylesheet" href="reader.css">
+</head>
+<body>
+  <div id="app">
+    <aside id="side">
+      <div id="brand">⚡ LightSession <span>for Gemini</span></div>
+      <input id="global-search" type="text" placeholder="搜索全部对话（标题+全文）…">
+      <div id="chat-list"></div>
+      <div id="side-foot">
+        <span id="stat"></span>
+        <button id="export-btn">⬇ 导出当前对话 Markdown</button>
+      </div>
+    </aside>
+
+    <main id="main">
+      <header id="main-head">
+        <h1 id="chat-title">选择一个对话</h1>
+        <a id="open-in-gemini" target="_blank" rel="noreferrer" style="display:none">在 Gemini 打开 ↗</a>
+        <div id="main-tools">
+          <input id="find-input" type="text" placeholder="在本对话中查找…">
+          <span id="find-count"></span>
+        </div>
+      </header>
+      <div id="messages"></div>
+    </main>
+
+    <aside id="index">
+      <div class="idx-head">提示词索引 <span id="idx-count">0</span></div>
+      <div id="idx-list"></div>
+    </aside>
+  </div>
+
+  <script src="db.js"></script>
+  <script src="reader.js"></script>
+</body>
+</html>

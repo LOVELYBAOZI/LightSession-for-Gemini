@@ -1,0 +1,7 @@
+# 打包产物（发布时用 GitHub Release 附带 zip 即可）
+*.zip
+
+# 系统文件
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="brand">⚡ <b>LightSession</b> <span>for Gemini</span></div>
+
+  <label class="toggle"><input type="checkbox" id="auto"><span>自动保存当前对话快照</span></label>
+
+  <div class="sec">防卡顿 · 渲染裁剪</div>
+  <label class="toggle"><input type="checkbox" id="trim"><span>只渲染最近 N 条消息</span></label>
+  <div class="row">
+    <span class="lbl">N =</span>
+    <select id="keep">
+      <option value="30">30 条</option>
+      <option value="60" selected>60 条</option>
+      <option value="100">100 条</option>
+      <option value="200">200 条</option>
+    </select>
+    <select id="mode">
+      <option value="hide">隐藏旧消息（安全）</option>
+      <option value="detach">移除旧消息（更省内存）</option>
+    </select>
+  </div>
+  <div class="hint">被裁剪的旧消息已先存入本地快照，可在阅读页查看全文。移除模式建议保持自动保存开启。</div>
+
+  <button id="open-reader">📖 打开全文阅读页（Alt+Shift+G）</button>
+
+  <input id="q" type="text" placeholder="搜索全部对话…">
+  <div id="results"></div>
+  <div class="sec" id="recent-label">最近对话</div>
+  <div id="recent"></div>
+
+  <script src="db.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
