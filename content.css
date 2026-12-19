@@ -1,5 +1,27 @@
 /* LightSession for Gemini — 侧边面板样式（淡藤紫 · 半透明磨砂） */
 
+/* ---------- 页面级防卡顿规则（由 popup 开关控制，默认开启） ---------- */
+
+/* A. 视口外消息跳过渲染：屏幕外的消息不参与布局/绘制，滚近时自动恢复；
+   占位高度用 auto 180px——已渲染过的消息会记住真实高度，避免滚动跳动 */
+html.lsg-cv user-query,
+html.lsg-cv model-response,
+html.lsg-cv .user-query-container,
+html.lsg-cv .model-response-container,
+html.lsg-cv [data-test-id="user-query"] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+
+/* C. AI 流式输出期间整页关闭模糊层：模糊会随内容逐帧变化反复采样重绘，
+   是长对话掉帧的 GPU 大户。回答停稳 1.2s 后本扩展自动移除该类，玻璃质感恢复
+   （本扩展自己的面板也一并降级，回答结束后一起恢复） */
+html.lsg-streaming,
+html.lsg-streaming * {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 #lsg-panel {
   position: fixed;
   right: 14px;

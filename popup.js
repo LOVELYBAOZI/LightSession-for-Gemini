@@ -5,13 +5,18 @@ let chats = [];
 
 /* 设置加载 */
 chrome.storage.local.get(
-  { autoCapture: true, trimEnabled: true, keepLast: 60, trimMode: 'hide', hideBall: false },
+  {
+    autoCapture: true, trimEnabled: true, keepLast: 60, trimMode: 'detach',
+    hideBall: false, cvEnabled: true, noBlur: true
+  },
   (r) => {
     $('auto').checked = !!r.autoCapture;
     $('trim').checked = !!r.trimEnabled;
     $('keep').value = String(Number(r.keepLast) || 60);
-    $('mode').value = r.trimMode === 'detach' ? 'detach' : 'hide';
+    $('mode').value = r.trimMode === 'hide' ? 'hide' : 'detach';
     $('hide-ball').checked = !!r.hideBall;
+    $('cv').checked = r.cvEnabled !== false;
+    $('noblur').checked = r.noBlur !== false;
   }
 );
 $('auto').addEventListener('change', () => chrome.storage.local.set({ autoCapture: $('auto').checked }));
@@ -19,6 +24,8 @@ $('hide-ball').addEventListener('change', () => chrome.storage.local.set({ hideB
 $('trim').addEventListener('change', () => chrome.storage.local.set({ trimEnabled: $('trim').checked }));
 $('keep').addEventListener('change', () => chrome.storage.local.set({ keepLast: Number($('keep').value) || 60 }));
 $('mode').addEventListener('change', () => chrome.storage.local.set({ trimMode: $('mode').value }));
+$('cv').addEventListener('change', () => chrome.storage.local.set({ cvEnabled: $('cv').checked }));
+$('noblur').addEventListener('change', () => chrome.storage.local.set({ noBlur: $('noblur').checked }));
 
 $('open-reader').addEventListener('click', () =>
   chrome.tabs.create({ url: chrome.runtime.getURL('reader.html') })

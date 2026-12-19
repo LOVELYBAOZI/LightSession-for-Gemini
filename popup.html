@@ -11,24 +11,33 @@
 
   <div class="sec">界面</div>
   <label class="toggle"><input type="checkbox" id="hide-ball"><span>隐藏页面上的 ⚡ 悬浮球</span></label>
-  <div class="hint">勾选后 gemini.google.com 页面上不再显示悬浮球和索引面板；防卡顿裁剪与自动快照仍照常运行。取消勾选即恢复显示。</div>
+  <div class="hint">勾选后页面上不再显示悬浮球和索引面板；裁剪与快照照常运行，取消勾选即恢复。</div>
 
   <div class="sec">防卡顿 · 渲染裁剪</div>
   <label class="toggle"><input type="checkbox" id="trim"><span>只渲染最近 N 条消息</span></label>
   <div class="row">
     <span class="lbl">N =</span>
     <select id="keep">
+      <option value="5">5 条</option>
+      <option value="10">10 条</option>
+      <option value="20">20 条</option>
       <option value="30">30 条</option>
       <option value="60" selected>60 条</option>
       <option value="100">100 条</option>
       <option value="200">200 条</option>
     </select>
     <select id="mode">
-      <option value="hide">隐藏旧消息（安全）</option>
-      <option value="detach">移除旧消息（更省内存）</option>
+      <option value="detach" selected>移除旧消息（更省内存）</option>
+      <option value="hide">隐藏旧消息（兼容）</option>
     </select>
   </div>
-  <div class="hint">被裁剪的旧消息已先存入本地快照，可在阅读页查看全文。移除模式建议保持自动保存开启。</div>
+  <div class="hint">AI 回答期间不裁剪，停稳后再裁。被裁剪的消息已先存入快照，索引与阅读页仍可查看；移除模式需保持自动保存开启。</div>
+
+  <div class="sec">防卡顿 · 渲染优化</div>
+  <label class="toggle"><input type="checkbox" id="cv"><span>视口外消息跳过渲染</span></label>
+  <div class="hint">屏幕外的消息不参与布局与绘制，滚近自动恢复，内容不删除；超长对话滚动最受益。</div>
+  <label class="toggle"><input type="checkbox" id="noblur"><span>AI 回答期间关闭页面模糊效果</span></label>
+  <div class="hint">回答生成时毛玻璃层逐帧重算很吃 GPU，期间临时关闭、停稳后自动恢复；页面显示异常可关闭此项。</div>
 
   <button id="open-reader">📖 打开全文阅读页（Alt+Shift+G）</button>
 

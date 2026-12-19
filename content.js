@@ -17,33 +17,65 @@
   let autoCapture = true;
   let trimEnabled = true;
   let keepLast = 60;
-  let trimMode = 'hide'; // 'hide' | 'detach'
+  let trimMode = 'detach'; // 'hide' | 'detach'（默认移除：DOM 总量最小，最省内存）
   let hideBall = false;  // 隐藏页面上的 ⚡ 悬浮球（只能在弹窗设置里恢复）
+  let cvEnabled = true;  // 视口外消息跳过渲染（content-visibility）
+  let noBlur = true;     // 流式输出期间关闭页面模糊层（backdrop-filter 是 GPU 大户）
 
   chrome.storage.local.get(
-    { autoCapture: true, trimEnabled: true, keepLast: 60, trimMode: 'hide', hideBall: false },
+    {
+      autoCapture: true, trimEnabled: true, keepLast: 60, trimMode: 'detach',
+      hideBall: false, cvEnabled: true, noBlur: true
+    },
     (r) => {
       autoCapture = !!r.autoCapture;
       trimEnabled = !!r.trimEnabled;
       keepLast = Number(r.keepLast) || 60;
-      trimMode = r.trimMode === 'detach' ? 'detach' : 'hide';
+      trimMode = r.trimMode === 'hide' ? 'hide' : 'detach';
       hideBall = !!r.hideBall;
+      cvEnabled = r.cvEnabled !== false;
+      noBlur = r.noBlur !== false;
       applyHide();
+      applyRenderMode();
     }
   );
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if ('hideBall' in changes) { hideBall = !!changes.hideBall.newValue; applyHide(); }
+    if ('cvEnabled' in changes) { cvEnabled = changes.cvEnabled.newValue !== false; applyRenderMode(); }
+    if ('noBlur' in changes) {
+      noBlur = changes.noBlur.newValue !== false;
+      if (!noBlur) document.documentElement.classList.remove('lsg-streaming');
+    }
     let changed = false;
     if ('autoCapture' in changes) { autoCapture = !!changes.autoCapture.newValue; changed = true; }
     if ('trimEnabled' in changes) { trimEnabled = !!changes.trimEnabled.newValue; changed = true; }
     if ('keepLast' in changes) { keepLast = Number(changes.keepLast.newValue) || 60; changed = true; }
-    if ('trimMode' in changes) { trimMode = changes.trimMode.newValue === 'detach' ? 'detach' : 'hide'; changed = true; }
+    if ('trimMode' in changes) { trimMode = changes.trimMode.newValue === 'hide' ? 'hide' : 'detach'; changed = true; }
     if (!changed) return;
     lastTrimCount = -1; // 设置变更后强制重算裁剪
     if (!trimEnabled) restoreAll();
     applyTrim();
   });
+
+  /* ---------- 渲染模式开关 ---------- */
+  function applyRenderMode() {
+    // html.lsg-cv：屏幕外的消息跳过样式/布局/绘制（content-visibility: auto，见 content.css）
+    document.documentElement.classList.toggle('lsg-cv', !!cvEnabled);
+  }
+
+  /* ---------- 流式输出期间关闭模糊层 ---------- */
+  // 模糊层会随内容逐帧变化反复采样重绘，是长对话掉帧的 GPU 大户；
+  // AI 回答期间给 <html> 加 lsg-streaming，整页 backdrop-filter 临时失效（含本扩展面板），
+  // 停稳 1.2s 后自动恢复玻璃质感。
+  let streamTimer = 0;
+  function markStreaming() {
+    if (!noBlur) return;
+    const root = document.documentElement;
+    if (!root.classList.contains('lsg-streaming')) root.classList.add('lsg-streaming');
+    clearTimeout(streamTimer);
+    streamTimer = setTimeout(() => root.classList.remove('lsg-streaming'), 1200);
+  }
 
   /* ---------- 悬浮球显示 / 隐藏 ---------- */
   function applyHide() {
@@ -63,6 +95,7 @@
   let trimTimer = 0;
   let trimPausedUntil = 0;   // 滚回顶部查看旧消息时暂停裁剪
   let detached = [];         // detach 模式下被移除的节点
+  let detachedItems = [];    // detach 模式下被移除的提问 {el, text}——保证索引不丢
   let lastSig = '';
   let lastHref = location.href;
   let lastScroller = null;
@@ -85,6 +118,8 @@
   }
 
   /* ---------- DOM 提取 ---------- */
+  const USER_SEL = 'user-query, .user-query-container, [data-test-id="user-query"]';
+  const MODEL_SEL = 'model-response, .model-response-container, .conversation-container > .response-container';
   function pick(primary, fallbacks) {
     let els = document.querySelectorAll(primary);
     if (els.length) return [...els];
@@ -159,21 +194,46 @@
     ).forEach((n) => n.remove());
     return c;
   }
-  function normalizeText(t) {
-    return ((t || '') + '').replace(/\n{3,}/g, '\n\n').trim();
+  /* 文本提取：innerText 的无重排替代品。
+     innerText 依赖布局信息，长对话里每次提取都会强制同步重排（流式期间尤其明显）；
+     这里直接遍历文本节点，并在块级元素边界补换行，保持段落结构。
+     跳过 KaTeX 隐藏的 MathML 副本、aria-hidden 与 script/style。 */
+  const BLOCK_TAGS = new Set([
+    'P', 'DIV', 'LI', 'UL', 'OL', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+    'PRE', 'BLOCKQUOTE', 'TR', 'TABLE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER'
+  ]);
+  function fastText(root, limit) {
+    let out = '';
+    const walk = (node) => {
+      if (out.length >= limit) return;
+      const t = node.nodeType;
+      if (t === 3) { out += node.nodeValue; return; }
+      if (t !== 1) return;
+      const tag = node.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return;
+      if (tag === 'BR') { out += '\n'; return; }
+      if (node.namespaceURI && node.namespaceURI.indexOf('MathML') !== -1) return;
+      if (node.ariaHidden === 'true') return;
+      const block = BLOCK_TAGS.has(tag);
+      if (block && out && out.charCodeAt(out.length - 1) !== 10) out += '\n';
+      for (let c = node.firstChild; c && out.length < limit; c = c.nextSibling) walk(c);
+      if (block && out && out.charCodeAt(out.length - 1) !== 10) out += '\n';
+    };
+    walk(root);
+    return out.replace(/\n{3,}/g, '\n\n').trim();
   }
   function textOf(el, preferSel) {
-    // 定点提取：直接读文本容器的 innerText，不再克隆整条消息的大 DOM（KaTeX 场景一个回复可达数万节点）
+    // 定点提取：直接读文本容器，不再克隆整条消息的大 DOM（KaTeX 场景一个回复可达数万节点）
     if (preferSel) {
       try {
         const inner = el.querySelector(preferSel);
-        if (inner) return normalizeText(inner.innerText).slice(0, MAX_MSG_LEN);
+        if (inner) return fastText(inner, MAX_MSG_LEN);
       } catch (e) { /* fallthrough */ }
     }
     // 兜底：小范围克隆后清洗（沿用旧逻辑）
     const c = cleanClone(el);
     const inner = preferSel ? c.querySelector(preferSel) : null;
-    return normalizeText((inner || c).innerText).slice(0, MAX_MSG_LEN);
+    return fastText(inner || c, MAX_MSG_LEN).slice(0, MAX_MSG_LEN);
   }
   /* 缓存策略：由 observer 标记“脏”消息，保存时只重提取脏节点；
    * 不再对全部消息读 textContent 做代理比较（长对话单次快照可省几十至上百毫秒） */
@@ -231,6 +291,7 @@
       } catch (e) { /* 节点已被框架接管，忽略 */ }
       if (d.el) d.el.__lsgTrimmed = false;
     }
+    detachedItems = []; // 节点已回到 DOM，索引改由 items 提供
     lastTrimCount = -1; // 已还原，允许后续重新裁剪
     updateTrimBadge();
   }
@@ -238,12 +299,17 @@
   function applyTrim() {
     if (!trimEnabled) { lastTrimCount = Number.MAX_SAFE_INTEGER; updateTrimBadge(); return; } // 置哨兵，避免 700ms 巡检空跑
     if (Date.now() < trimPausedUntil) { updateTrimBadge(); return; }
+    // 流式输出中：等停稳再裁剪——边生成边改布局会造成额外抖动
+    if (Date.now() - lastMutationAt < 1500) { scheduleTrim(); updateTrimBadge(); return; }
     const n = userEls().length + modelEls().length; // 廉价计数，先不做全量排序
     if (n === lastTrimCount) { updateTrimBadge(); return; } // 消息数没变就跳过重裁
     lastTrimCount = n;
     if (n <= keepLast) { updateTrimBadge(); return; }
     // detach 模式依赖快照兜底，自动保存关闭时降级为隐藏，避免数据丢失
     const mode = trimMode === 'detach' && autoCapture ? 'detach' : 'hide';
+    // 先存后裁：移除前先同步落一次库，保证即将被移除的节点已进入快照
+    // （文本有缓存，这次提取基本只走内存，代价很小）
+    if (mode === 'detach') doSave(false);
     const els = messageEls(); // 只在真正要裁剪时才做全量排序
     const old = els.slice(0, els.length - keepLast);
     let did = false;
@@ -253,6 +319,11 @@
       did = true;
       if (mode === 'detach' && el.parentNode) {
         detached.push({ el, parent: el.parentNode, next: el.nextSibling });
+        // 被移除的提问先记进索引，detach 后右侧列表不丢条目
+        if (el.matches(USER_SEL)) {
+          const t = userText(el);
+          if (t) detachedItems.push({ el, text: t });
+        }
         try { el.parentNode.removeChild(el); } catch (e) { /* 忽略 */ }
       } else {
         el.style.display = 'none';
@@ -359,7 +430,12 @@
     // 流式输出期间（1.5s 内持续有 DOM 变化）防抖拉长到 3.5s，停稳后恢复 900ms；
     // 长流式期间的增量由 start() 里的 10s 兜底存档保证
     const streaming = Date.now() - lastMutationAt < 1500;
-    saveTimer = setTimeout(() => doSave(manual), manual ? 0 : (streaming ? 3500 : 900));
+    saveTimer = setTimeout(() => {
+      if (manual) { doSave(true); return; }
+      // 自动存档挪到浏览器空闲帧执行，避开用户正在打字/滚动的关键帧
+      if (window.requestIdleCallback) window.requestIdleCallback(() => doSave(false), { timeout: 2000 });
+      else doSave(false);
+    }, streaming ? 3500 : 900);
   }
   function scheduleTrim() {
     clearTimeout(trimTimer);
@@ -632,6 +708,19 @@
     return row;
   }
 
+  /* 索引数据源：DOM 中的提问 + detach 掉的提问（移除模式下条目不丢，点击时先还原再跳转） */
+  function indexItems() {
+    return detachedItems.length ? detachedItems.concat(items) : items;
+  }
+  function jumpToItem(x) {
+    if (!x || !x.el) return;
+    if (x.el.isConnected) { jumpTo(x.el); return; }
+    trimPausedUntil = Date.now() + 15000; // 还原期间不再裁剪
+    restoreAll();
+    rebuildSoon(); // 重新建立索引（含刚还原的旧消息）
+    setTimeout(() => jumpTo(x.el), 150);
+  }
+
   function renderList(filter) {
     if (!$('lsg-panel')) return;
     const list = $('lsg-list');
@@ -643,29 +732,40 @@
       const all = [];
       userEls().forEach((el) => all.push({ el, role: 'user', text: userText(el) }));
       modelEls().forEach((el) => all.push({ el, role: 'model', text: modelText(el) }));
+      detachedItems.forEach((x) => all.push({ el: x.el, role: 'user', text: x.text }));
       all.filter((x) => x.text && x.text.toLowerCase().includes(f)).forEach((x) => {
         searchMatches.push(x);
         list.appendChild(
-          makeRow('你/AI', x.role === 'user' ? '你' : 'AI', x.text.slice(0, 140), () => jumpTo(x.el), x.text)
+          makeRow('你/AI', x.role === 'user' ? '你' : 'AI', x.text.slice(0, 140), () => jumpToItem(x), x.text)
         );
       });
       $('lsg-count').textContent = searchMatches.length + ' 处';
     } else {
-      items.forEach((x, i) => {
+      const listItems = indexItems();
+      listItems.forEach((x, i) => {
         list.appendChild(
-          makeRow(i, String(i + 1).padStart(2, '0'), x.text.slice(0, 140), () => jumpTo(x.el), x.text)
+          makeRow(i, String(i + 1).padStart(2, '0'), x.text.slice(0, 140), () => jumpToItem(x), x.text)
         );
       });
-      $('lsg-count').textContent = items.length + ' 条';
+      $('lsg-count').textContent = listItems.length + ' 条';
     }
-    $('lsg-panel').style.display = (items.length || searchMatches.length) ? 'flex' : 'none';
+    $('lsg-panel').style.display = (indexItems().length || searchMatches.length) ? 'flex' : 'none';
   }
 
+  /* 节点序号：detach 模式下消息总数可能不变（裁一条、来一条），仅靠数量判断会漏掉新消息 */
+  let nodeSeq = 0;
+  const nodeId = new WeakMap();
+  function idOf(el) {
+    let id = nodeId.get(el);
+    if (!id) { id = ++nodeSeq; nodeId.set(el, id); }
+    return id;
+  }
   function rebuildItems() {
     ensurePanel();
     const us = userEls();
     const ms = modelEls();
-    const sig = us.length + '|' + ms.length;
+    const sig = us.length + '|' + ms.length + '|' +
+      (us.length ? idOf(us[us.length - 1]) : 0) + '|' + (ms.length ? idOf(ms[ms.length - 1]) : 0);
     if (sig === lastSig) return;
     lastSig = sig;
     ensureScroller(); // 仅消息数变化时重找滚动容器，避免打字后反复 getComputedStyle
@@ -688,6 +788,7 @@
     msgObserver = new MutationObserver((muts) => {
       if (!mutationRelevant(muts)) return; // 无关变化：完全不调度
       lastMutationAt = Date.now();
+      markStreaming(); // 流式期间整页关闭模糊层（可关闭）
       dirtySinceSave = true;
       rebuildSoon();
       scheduleSave(false);
@@ -703,6 +804,11 @@
       const hadId = /\/app\/[^\/?#]+/.test(lastHref);
       lastHref = location.href;
       lastSig = '';
+      // 切换会话后，被移除的旧节点若父容器已不在页面里就丢弃引用，避免索引里残留上一段对话的条目
+      if (detached.length) {
+        if (detached.some((d) => d.parent && d.parent.isConnected)) restoreAll();
+        else { detached = []; detachedItems = []; lastTrimCount = -1; updateTrimBadge(); }
+      }
       rebuildSoon();
       if (!hadId && chatIdFromUrl()) scheduleSave(true); // 冲flush暂存消息
     }, 700);
