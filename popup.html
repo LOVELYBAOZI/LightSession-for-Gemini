@@ -39,6 +39,15 @@
   <label class="toggle"><input type="checkbox" id="noblur"><span>AI 回答期间关闭页面模糊效果</span></label>
   <div class="hint">回答生成时毛玻璃层逐帧重算很吃 GPU，期间临时关闭、停稳后自动恢复；页面显示异常可关闭此项。</div>
 
+  <div class="sec">性能诊断（用一段时间后导出给我分析）</div>
+  <div class="diag-row">
+    <label class="toggle"><input type="checkbox" id="diag"><span>记录卡顿耗时日志</span></label>
+    <span class="grow"></span>
+    <button id="diag-export" class="mini">导出 JSON</button>
+    <button id="diag-clear" class="mini">清空</button>
+  </div>
+  <div class="hint" id="diag-status">只在本机记录，用一段时间后点「导出 JSON」。</div>
+
   <button id="open-reader">📖 打开全文阅读页（Alt+Shift+G）</button>
 
   <input id="q" type="text" placeholder="搜索全部对话…">

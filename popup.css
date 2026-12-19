@@ -56,6 +56,19 @@ select {
   box-shadow: 0 4px 14px rgba(139, 92, 246, 0.3);
 }
 #open-reader:hover { filter: brightness(1.06); }
+.mini {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(139, 92, 246, 0.35);
+  background: #fff;
+  color: #6d28d9;
+  font-size: 12px;
+  cursor: pointer;
+}
+.mini:hover { background: #f3eeff; }
+.diag-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.diag-row .toggle { margin: 0; }
+.diag-row span.grow { flex: 1; }
 
 #q {
   width: 100%;

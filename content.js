@@ -21,11 +21,12 @@
   let hideBall = false;  // 隐藏页面上的 ⚡ 悬浮球（只能在弹窗设置里恢复）
   let cvEnabled = true;  // 视口外消息跳过渲染（content-visibility）
   let noBlur = true;     // 流式输出期间关闭页面模糊层（backdrop-filter 是 GPU 大户）
+  let diagOn = true;     // 性能诊断日志（弹窗可关 / 可导出）
 
   chrome.storage.local.get(
     {
       autoCapture: true, trimEnabled: true, keepLast: 60, trimMode: 'detach',
-      hideBall: false, cvEnabled: true, noBlur: true
+      hideBall: false, cvEnabled: true, noBlur: true, diag: true
     },
     (r) => {
       autoCapture = !!r.autoCapture;
@@ -35,6 +36,7 @@
       hideBall = !!r.hideBall;
       cvEnabled = r.cvEnabled !== false;
       noBlur = r.noBlur !== false;
+      diagOn = r.diag !== false;
       applyHide();
       applyRenderMode();
     }
@@ -43,6 +45,7 @@
     if (area !== 'local') return;
     if ('hideBall' in changes) { hideBall = !!changes.hideBall.newValue; applyHide(); }
     if ('cvEnabled' in changes) { cvEnabled = changes.cvEnabled.newValue !== false; applyRenderMode(); }
+    if ('diag' in changes) { diagOn = !!changes.diag.newValue; if (!diagOn) flushDiag(); }
     if ('noBlur' in changes) {
       noBlur = changes.noBlur.newValue !== false;
       if (!noBlur) document.documentElement.classList.remove('lsg-streaming');
@@ -64,17 +67,120 @@
     document.documentElement.classList.toggle('lsg-cv', !!cvEnabled);
   }
 
+  /* ---------- 性能诊断日志 ----------
+   * 记录四类数据，供离线分析“卡在哪一步、卡多久、是谁的锅”：
+   *  - loaf/lt：长任务（>50ms 的帧），含耗时最长的脚本来源（扩展自身 or Gemini 脚本）与样式/布局耗时
+   *  - ev：响应超过 16ms 的输入事件（滚轮/按键/点击），含输入延迟
+   *  - 自身操作：mut 突变批次、trim 裁剪、save 存档、idx 索引重建、text 文本提取、restore 还原
+   *  - 标记：sOn/sOff 流式开始/结束（含模糊层开关）、ui 停止键→麦克风切换、vis 前后台、env/stat 环境与规模
+   * 每条都带 s=1/0（当时是否在流式输出），存在 chrome.storage.local 的 lsgDiag 里，弹窗可导出/清空。
+   */
+  const DIAG_KEY = 'lsgDiag';
+  const DIAG_MAX = 4000;
+  let diagBuf = [];
+  let diagFlushTimer = 0;
+  let streamStartedAt = 0;
+  function isStreamingNow() { return Date.now() - lastMutationAt < 1500; }
+  function diag(kind, d, extra, tAbs) {
+    if (!diagOn) return;
+    const e = { t: tAbs || Math.round(performance.timeOrigin + performance.now()), k: kind, s: isStreamingNow() ? 1 : 0 };
+    if (d !== undefined && d !== null) e.d = Math.max(0, Math.round(d));
+    if (extra) Object.assign(e, extra);
+    diagBuf.push(e);
+    if (diagBuf.length > 300) flushDiag();
+    else if (!diagFlushTimer) diagFlushTimer = setTimeout(flushDiag, 15000);
+  }
+  function flushDiag() {
+    clearTimeout(diagFlushTimer);
+    diagFlushTimer = 0;
+    if (!diagBuf.length) return;
+    const chunk = diagBuf;
+    diagBuf = [];
+    try {
+      chrome.storage.local.get({ [DIAG_KEY]: null }, (r) => {
+        const data = r[DIAG_KEY] || { v: 1, since: Date.now(), entries: [] };
+        data.entries = (data.entries || []).concat(chunk);
+        if (data.entries.length > DIAG_MAX) data.entries = data.entries.slice(-DIAG_MAX);
+        chrome.storage.local.set({ [DIAG_KEY]: data });
+      });
+    } catch (e) { /* 上下文失效时丢弃 */ }
+  }
+  function shortUrl(u) {
+    if (!u) return '';
+    if (u.indexOf('chrome-extension://') === 0) return 'ext:' + u.split('/').pop().split('?')[0];
+    const m = String(u).match(/\/([^\/?#]+)(?:[?#].*)?$/);
+    return m ? m[1].slice(0, 40) : String(u).slice(0, 40);
+  }
+  function initDiag() {
+    if (!window.PerformanceObserver) return;
+    let supported = [];
+    try { supported = PerformanceObserver.supportedEntryTypes || []; } catch (e) { supported = []; }
+    try {
+      if (supported.indexOf('long-animation-frame') !== -1) {
+        // 长动画帧：带脚本归因，能区分“扩展的 content.js”和“Gemini 自己的脚本”
+        new PerformanceObserver((list) => {
+          for (const en of list.getEntries()) {
+            let top = null;
+            for (const sc of en.scripts || []) if (!top || sc.duration > top.duration) top = sc;
+            const lay = en.styleAndLayoutStart ? Math.max(0, en.startTime + en.duration - en.styleAndLayoutStart) : 0;
+            diag('loaf', en.duration, {
+              b: Math.round(en.blockingDuration || 0), lay: Math.round(lay),
+              sc: top ? shortUrl(top.sourceURL) : '', inv: top ? String(top.invoker || top.sourceFunctionName || '').slice(0, 30) : '',
+              sd: top ? Math.round(top.duration) : 0
+            }, Math.round(performance.timeOrigin + en.startTime));
+          }
+        }).observe({ type: 'long-animation-frame', buffered: false });
+      } else {
+        new PerformanceObserver((list) => {
+          for (const en of list.getEntries()) diag('lt', en.duration, null, Math.round(performance.timeOrigin + en.startTime));
+        }).observe({ type: 'longtask', buffered: false });
+      }
+      if (supported.indexOf('event') !== -1) {
+        // 输入响应：滚轮/按键等事件从发生到处理完超过 16ms 的记录下来，直接反映“滚轮卡不卡”
+        new PerformanceObserver((list) => {
+          for (const en of list.getEntries()) {
+            if (!/^(wheel|scroll|keydown|pointerdown|pointerup|input|click)$/.test(en.name)) continue;
+            diag('ev', en.duration, { n: en.name, dl: Math.round(en.processingStart - en.startTime) },
+              Math.round(performance.timeOrigin + en.startTime));
+          }
+        }).observe({ type: 'event', buffered: false, durationThreshold: 16 });
+      }
+    } catch (e) { /* 浏览器不支持时静默 */ }
+    document.addEventListener('visibilitychange', () => diag('vis', undefined, { h: document.hidden ? 1 : 0 }));
+    window.addEventListener('pagehide', flushDiag);
+  }
+  /* Gemini 收尾动作探测：流式期间每 250ms 看一次“停止键”是否还在，消失即记录时间点 */
+  const STOP_BTN_SEL = 'button[aria-label*="停止"], button[aria-label*="Stop"], button[aria-label*="stop"], button[data-test-id*="stop"]';
+  function watchStopButton() {
+    let had = !!document.querySelector(STOP_BTN_SEL);
+    const t0 = Date.now();
+    const iv = setInterval(() => {
+      const has = !!document.querySelector(STOP_BTN_SEL);
+      if (has !== had) { had = has; diag('ui', undefined, { stop: has ? 1 : 0 }); }
+      if (Date.now() - t0 > 6000 || (!isStreamingNow() && Date.now() - t0 > 2500)) clearInterval(iv);
+    }, 250);
+  }
+
   /* ---------- 流式输出期间关闭模糊层 ---------- */
   // 模糊层会随内容逐帧变化反复采样重绘，是长对话掉帧的 GPU 大户；
   // AI 回答期间给 <html> 加 lsg-streaming，整页 backdrop-filter 临时失效（含本扩展面板），
   // 停稳 1.2s 后自动恢复玻璃质感。
   let streamTimer = 0;
   function markStreaming() {
-    if (!noBlur) return;
     const root = document.documentElement;
-    if (!root.classList.contains('lsg-streaming')) root.classList.add('lsg-streaming');
+    const t0 = performance.now();
+    if (noBlur && !root.classList.contains('lsg-streaming')) {
+      root.classList.add('lsg-streaming');
+      streamStartedAt = Date.now();
+      diag('sOn', performance.now() - t0);
+      watchStopButton();
+    }
     clearTimeout(streamTimer);
-    streamTimer = setTimeout(() => root.classList.remove('lsg-streaming'), 1200);
+    streamTimer = setTimeout(() => {
+      const t1 = performance.now();
+      root.classList.remove('lsg-streaming');
+      diag('sOff', performance.now() - t1, { len: Math.round((Date.now() - streamStartedAt) / 1000) });
+    }, 1200);
   }
 
   /* ---------- 悬浮球显示 / 隐藏 ---------- */
@@ -237,18 +343,25 @@
     walk(root);
     return out.replace(/\n{3,}/g, '\n\n').trim();
   }
+  function timedText(root) {
+    const t0 = performance.now();
+    const out = fastText(root, MAX_MSG_LEN);
+    const dt = performance.now() - t0;
+    if (dt > 4) diag('text', dt, { ch: out.length }); // 单条提取超过 4ms 才记
+    return out;
+  }
   function textOf(el, preferSel) {
     // 定点提取：直接读文本容器，不再克隆整条消息的大 DOM（KaTeX 场景一个回复可达数万节点）
     if (preferSel) {
       try {
         const inner = el.querySelector(preferSel);
-        if (inner) return fastText(inner, MAX_MSG_LEN);
+        if (inner) return timedText(inner);
       } catch (e) { /* fallthrough */ }
     }
     // 兜底：小范围克隆后清洗（沿用旧逻辑）
     const c = cleanClone(el);
     const inner = preferSel ? c.querySelector(preferSel) : null;
-    return fastText(inner || c, MAX_MSG_LEN).slice(0, MAX_MSG_LEN);
+    return timedText(inner || c).slice(0, MAX_MSG_LEN);
   }
   /* 缓存策略：由 observer 标记“脏”消息，保存时只重提取脏节点；
    * 不再对全部消息读 textContent 做代理比较（长对话单次快照可省几十至上百毫秒） */
@@ -290,12 +403,18 @@
   }
 
   function restoreAll() {
+    const t0 = performance.now();
+    const n = restoreAllInner();
+    diag('restore', performance.now() - t0, { n });
+  }
+  function restoreAllInner() {
     messageEls().forEach((el) => {
       if (el.__lsgTrimmed) {
         el.style.display = '';
         el.__lsgTrimmed = false;
       }
     });
+    const n = detached.length;
     while (detached.length) {
       const d = detached.pop();
       try {
@@ -309,17 +428,23 @@
     detachedItems = []; // 节点已回到 DOM，索引改由 items 提供
     lastTrimCount = -1; // 已还原，允许后续重新裁剪
     updateTrimBadge();
+    return n;
   }
 
   function applyTrim() {
-    if (!trimEnabled) { lastTrimCount = Number.MAX_SAFE_INTEGER; updateTrimBadge(); return; } // 置哨兵，避免 700ms 巡检空跑
-    if (Date.now() < trimPausedUntil) { updateTrimBadge(); return; }
+    const t0 = performance.now();
+    const info = applyTrimInner();
+    if (info) diag('trim', performance.now() - t0, info);
+  }
+  function applyTrimInner() {
+    if (!trimEnabled) { lastTrimCount = Number.MAX_SAFE_INTEGER; updateTrimBadge(); return null; } // 置哨兵，避免 700ms 巡检空跑
+    if (Date.now() < trimPausedUntil) { updateTrimBadge(); return null; }
     // 流式输出中：等停稳再裁剪——边生成边改布局会造成额外抖动
-    if (Date.now() - lastMutationAt < 1500) { scheduleTrim(); updateTrimBadge(); return; }
+    if (Date.now() - lastMutationAt < 1500) { scheduleTrim(); updateTrimBadge(); return null; }
     const n = userEls().length + modelEls().length; // 廉价计数，先不做全量排序
-    if (n === lastTrimCount) { updateTrimBadge(); return; } // 消息数没变就跳过重裁
+    if (n === lastTrimCount) { updateTrimBadge(); return null; } // 消息数没变就跳过重裁
     lastTrimCount = n;
-    if (n <= keepLast) { updateTrimBadge(); return; }
+    if (n <= keepLast) { updateTrimBadge(); return null; }
     // detach 模式依赖快照兜底，自动保存关闭时降级为隐藏，避免数据丢失
     const mode = trimMode === 'detach' && autoCapture ? 'detach' : 'hide';
     // 先存后裁：移除前先同步落一次库，保证即将被移除的节点已进入快照
@@ -344,7 +469,8 @@
         el.style.display = 'none';
       }
     }
-    if (did) { topRestored = false; updateTrimBadge(); }
+    if (did) { topRestored = false; updateTrimBadge(); return { n: old.length, m: mode }; }
+    return null;
   }
 
   let badgeKey = '';
@@ -427,7 +553,9 @@
 
   function doSave(manual) {
     if (!autoCapture && !manual) return;
+    const t0 = performance.now();
     let messages = extractAll();
+    const tExtract = performance.now() - t0;
     if (!messages || !messages.length) return;
     dirtySinceSave = false; // 本次变更已落库
     if (pendingMessages.length) {
@@ -449,6 +577,9 @@
       messages
     };
     try { chrome.runtime.sendMessage({ type: 'LSG_SAVE', chat }); } catch (e) { /* 上下文失效 */ }
+    let chars = 0;
+    for (const m of messages) chars += (m.text || '').length;
+    diag('save', performance.now() - t0, { n: messages.length, ch: chars, ex: Math.round(tExtract) });
   }
 
   function scheduleSave(manual) {
@@ -795,6 +926,7 @@
     return id;
   }
   function rebuildItems() {
+    const t0 = performance.now();
     ensurePanel();
     const us = userEls();
     const ms = modelEls();
@@ -808,6 +940,8 @@
     const searching = $('lsg-search') && $('lsg-search').value.trim();
     if (!searching) renderList('');
     applyTrim();
+    const dt = performance.now() - t0;
+    if (dt > 2) diag('idx', dt, { u: us.length, m: ms.length });
   }
 
   function rebuildSoon() {
@@ -827,9 +961,27 @@
   function start() {
     ensurePanel();
     loadPos(); // 恢复上次保存的面板位置
+    initDiag();
+    diag('env', undefined, {
+      p: location.pathname.slice(0, 80), ua: String(navigator.userAgent).slice(-60),
+      hc: navigator.hardwareConcurrency || 0, dm: navigator.deviceMemory || 0,
+      cv: cvEnabled ? 1 : 0, nb: noBlur ? 1 : 0, kp: keepLast, m: trimMode, tr: trimEnabled ? 1 : 0,
+      nodes: document.getElementsByTagName('*').length
+    });
+    // 每 60s 记一次规模：DOM 节点数 / 消息数，用来对照“越聊越卡”的拐点
+    setInterval(() => {
+      diag('stat', undefined, {
+        nodes: document.getElementsByTagName('*').length,
+        u: userEls().length, m: modelEls().length, dt: detached.length, hid: document.hidden ? 1 : 0
+      });
+    }, 60000);
     // 先建 observer（先挂 body 兜底），ensureScroller 首次运行时再收窄到会话容器
     msgObserver = new MutationObserver((muts) => {
-      if (!mutationRelevant(muts)) return; // 无关变化：完全不调度
+      const t0 = performance.now();
+      const rel = mutationRelevant(muts);
+      const dt = performance.now() - t0;
+      if (dt > 2 || muts.length > 300) diag('mut', dt, { n: muts.length, r: rel ? 1 : 0 });
+      if (!rel) return; // 无关变化：完全不调度
       lastMutationAt = Date.now();
       markStreaming(); // 流式期间整页关闭模糊层（可关闭）
       dirtySinceSave = true;

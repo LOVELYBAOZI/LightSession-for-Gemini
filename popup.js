@@ -27,6 +27,40 @@ $('mode').addEventListener('change', () => chrome.storage.local.set({ trimMode: 
 $('cv').addEventListener('change', () => chrome.storage.local.set({ cvEnabled: $('cv').checked }));
 $('noblur').addEventListener('change', () => chrome.storage.local.set({ noBlur: $('noblur').checked }));
 
+/* 性能诊断日志：状态 / 导出 / 清空 */
+const DIAG_KEY = 'lsgDiag';
+function refreshDiag() {
+  chrome.storage.local.get({ diag: true, [DIAG_KEY]: null }, (r) => {
+    $('diag').checked = r.diag !== false;
+    const d = r[DIAG_KEY];
+    const n = d && d.entries ? d.entries.length : 0;
+    $('diag-status').textContent = n
+      ? '已记录 ' + n + ' 条 · 约 ' + Math.round(JSON.stringify(d).length / 1024) + ' KB · 起于 ' +
+        new Date(d.since).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      : '只在本机记录，用一段时间后点「导出 JSON」。';
+  });
+}
+refreshDiag();
+$('diag').addEventListener('change', () => chrome.storage.local.set({ diag: $('diag').checked }));
+$('diag-export').addEventListener('click', () => {
+  chrome.storage.local.get({ [DIAG_KEY]: null }, (r) => {
+    const d = r[DIAG_KEY] || { v: 1, since: Date.now(), entries: [] };
+    const blob = new Blob([JSON.stringify(d, null, 1)], { type: 'application/json' });
+    const ts = new Date();
+    const pad = (x) => String(x).padStart(2, '0');
+    const name = 'lsg-diag-' + ts.getFullYear() + pad(ts.getMonth() + 1) + pad(ts.getDate()) +
+      '-' + pad(ts.getHours()) + pad(ts.getMinutes()) + '.json';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+});
+$('diag-clear').addEventListener('click', () => {
+  if (confirm('清空已记录的诊断日志？')) chrome.storage.local.remove(DIAG_KEY, refreshDiag);
+});
+
 $('open-reader').addEventListener('click', () =>
   chrome.tabs.create({ url: chrome.runtime.getURL('reader.html') })
 );
