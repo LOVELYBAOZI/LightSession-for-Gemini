@@ -48,7 +48,7 @@
     if ('diag' in changes) { diagOn = !!changes.diag.newValue; if (!diagOn) flushDiag(); }
     if ('noBlur' in changes) {
       noBlur = changes.noBlur.newValue !== false;
-      if (!noBlur) document.documentElement.classList.remove('lsg-streaming');
+      if (!noBlur) document.documentElement.classList.remove('lsg-streaming', 'lsg-split');
     }
     let changed = false;
     if ('autoCapture' in changes) { autoCapture = !!changes.autoCapture.newValue; changed = true; }
@@ -81,6 +81,7 @@
   let diagFlushTimer = 0;
   let streamStartedAt = 0;
   let lastBusyAt = 0; // 最近一次长动画帧时间：收尾时等主线程空闲再恢复毛玻璃
+  const recentLoaf = []; // 最近的长帧 {t, d}，用于汇总“分屏打开后 3s”的长帧总量
   function isStreamingNow() { return Date.now() - lastMutationAt < 1500; }
   function diag(kind, d, extra, tAbs) {
     if (!diagOn) return;
@@ -122,6 +123,9 @@
         new PerformanceObserver((list) => {
           for (const en of list.getEntries()) {
             lastBusyAt = Date.now();
+            const tAbs = Math.round(performance.timeOrigin + en.startTime);
+            recentLoaf.push({ t: tAbs, d: en.duration });
+            if (recentLoaf.length > 300) recentLoaf.shift();
             let top = null;
             for (const sc of en.scripts || []) if (!top || sc.duration > top.duration) top = sc;
             const lay = en.styleAndLayoutStart ? Math.max(0, en.startTime + en.duration - en.styleAndLayoutStart) : 0;
@@ -129,7 +133,7 @@
               b: Math.round(en.blockingDuration || 0), lay: Math.round(lay),
               sc: top ? shortUrl(top.sourceURL) : '', inv: top ? String(top.invoker || top.sourceFunctionName || '').slice(0, 30) : '',
               sd: top ? Math.round(top.duration) : 0
-            }, Math.round(performance.timeOrigin + en.startTime));
+            }, tAbs);
           }
         }).observe({ type: 'long-animation-frame', buffered: false });
       } else {
@@ -172,8 +176,15 @@
   let streamTimer = 0;
   let blurPollTimer = 0;
   const BLUR_MIN_AFTER_MUT = 1200; // 最后一次内容变化后至少等待（原固定值）
-  const BLUR_IDLE_MS = 400;        // 连续 400ms 无长动画帧、无滚动，才算空闲
-  const BLUR_HARD_CAP = 8000;      // 距最后一次变化最多 8s 必须恢复
+  const IDLE_MS = 400;             // 连续 400ms 无长动画帧、无滚动，才算主线程空闲
+  const HARD_CAP = 8000;           // 距基准时刻最多 8s 必须恢复，避免玻璃质感长时间缺席
+  /* 空闲判定：流式收尾与分屏关闭后的毛玻璃恢复共用 */
+  function calmState(since, minWait) {
+    const now = Date.now();
+    if (now - since >= HARD_CAP) return 'cap';
+    if (now - since >= minWait && now - lastBusyAt >= IDLE_MS && now - lastScrollAt >= IDLE_MS) return 'calm';
+    return '';
+  }
   function markStreaming() {
     if (!noBlur) return;
     const root = document.documentElement;
@@ -190,13 +201,8 @@
   function waitBlurCalm() {
     clearTimeout(blurPollTimer);
     const tick = () => {
-      const now = Date.now();
-      const settled = now - lastMutationAt >= BLUR_MIN_AFTER_MUT;
-      const framesCalm = now - lastBusyAt >= BLUR_IDLE_MS;
-      const scrollCalm = now - lastScrollAt >= BLUR_IDLE_MS;
-      const capped = now - lastMutationAt >= BLUR_HARD_CAP;
-      if (capped || (settled && framesCalm && scrollCalm)) restoreBlur(capped ? 'cap' : 'calm');
-      else blurPollTimer = setTimeout(tick, 250);
+      const why = calmState(lastMutationAt, BLUR_MIN_AFTER_MUT);
+      if (why) restoreBlur(why); else blurPollTimer = setTimeout(tick, 250);
     };
     tick();
   }
@@ -212,6 +218,123 @@
       wait: Math.round(Date.now() - lastMutationAt), // 距最后一次内容变化的实际恢复延迟
       why
     });
+  }
+
+  /* ---------- 文件链接分屏预览：探针 + 分屏期间关闭模糊层 ----------
+   * 点击回答里引用的文件后，Gemini 会在页内拉开预览分屏，会话区宽度骤减并触发大面积重排。
+   * 探针（只记域名/扩展名/尺寸/耗时，不记文件名与内容）：
+   *  - flk：点击了文件类链接（域名、扩展名、是否在回答内）
+   *  - net：点击后 10s 内耗时 ≥50ms 或 ≥50KB 的网络请求
+   *  - split / splitOff：会话区宽度骤减/恢复（分屏开/关），含与最近一次点击的间隔
+   *  - splitSum：分屏打开后 3s 内的长帧数量与总耗时
+   *  - splitBlurOff：分屏关闭后毛玻璃恢复的实际延迟与原因
+   * 缓解：分屏期间给 <html> 打 lsg-split，整页 backdrop-filter 临时失效（同流式输出），
+   * 分屏关闭后等主线程与滚动空闲再恢复。
+   */
+  let lastFlkAt = 0;
+  let splitOpen = false;
+  let splitSince = 0;
+  let splitClosedAt = 0;
+  let splitBaseW = 0;
+  let splitPollTimer = 0;
+  let splitSumTimer = 0;
+  let lastResizeAt = 0;
+  let splitRO = null;
+  const SPLIT_OPEN_RATIO = 0.85;
+  const SPLIT_CLOSE_RATIO = 0.92;
+  function extOf(pathname) {
+    const m = String(pathname || '').match(/\.([a-z0-9]{1,5})$/i);
+    return m ? m[1].toLowerCase() : '';
+  }
+  function initFileLinkProbe() {
+    // 捕获阶段：Gemini 可能阻止冒泡
+    window.addEventListener('click', (e) => {
+      const t = e.target;
+      if (!t || t.nodeType !== 1 || t.closest('#lsg-panel')) return;
+      const a = t.closest('a[href]');
+      if (a) {
+        let u = null;
+        try { u = new URL(a.getAttribute('href'), location.href); } catch (x) { u = null; }
+        if (!u) return;
+        const ext = extOf(u.pathname);
+        const fileLike = u.hostname !== location.hostname &&
+          (ext !== '' || /drive|docs|file|attach|lh3|googleusercontent|storage/i.test(u.hostname));
+        if (!fileLike) return;
+        lastFlkAt = Date.now();
+        diag('flk', undefined, {
+          h: shortUrl(u.hostname), x: ext, tg: a.target === '_blank' ? 1 : 0,
+          in: a.closest('model-response, .model-response-container, .response-container') ? 1 : 0
+        });
+        return;
+      }
+      // 文件“卡片”也可能不是 <a>：只记测试 id，不记文本
+      const el = t.closest('[data-test-id*="file" i], [aria-label*="file" i], [data-test-id*="attach" i]');
+      if (el) {
+        lastFlkAt = Date.now();
+        diag('flk', undefined, { h: '', x: '', tg: 0, in: 0, id: String(el.getAttribute('data-test-id') || '').slice(0, 30) });
+      }
+    }, true);
+    try {
+      new PerformanceObserver((list) => {
+        if (!lastFlkAt || Date.now() - lastFlkAt > 10000) return;
+        for (const en of list.getEntries()) {
+          const tAbs = Math.round(performance.timeOrigin + en.startTime);
+          if (tAbs < lastFlkAt || tAbs > lastFlkAt + 10000) continue;
+          if (en.duration < 50 && en.encodedBodySize < 50000) continue;
+          let h = '', x = '';
+          try { const u = new URL(en.name); h = shortUrl(u.hostname); x = extOf(u.pathname); } catch (z) { /* ignore */ }
+          diag('net', en.duration, { h, x, sz: en.encodedBodySize || en.transferSize || 0, it: String(en.initiatorType || '').slice(0, 12) }, tAbs);
+        }
+      }).observe({ type: 'resource', buffered: false });
+    } catch (e) { /* 浏览器不支持时忽略 */ }
+  }
+  function onSplitWidth(w) {
+    if (!w) return;
+    if (!splitBaseW) { splitBaseW = w; return; }
+    if (!splitOpen) {
+      if (w > splitBaseW) { splitBaseW = w; return; }
+      if (w >= splitBaseW * SPLIT_OPEN_RATIO) return;
+      splitOpen = true;
+      splitSince = Date.now();
+      clearTimeout(splitPollTimer);
+      if (noBlur) document.documentElement.classList.add('lsg-split');
+      diag('split', undefined, {
+        w0: Math.round(splitBaseW), w1: Math.round(w),
+        fl: lastFlkAt ? splitSince - lastFlkAt : -1,          // 距最近一次文件链接点击（-1 = 无点击）
+        rs: Date.now() - lastResizeAt < 1000 ? 1 : 0          // 1 = 可能只是用户缩放窗口
+      });
+      const t0 = splitSince;
+      clearTimeout(splitSumTimer);
+      splitSumTimer = setTimeout(() => {
+        const hit = recentLoaf.filter((x) => x.t >= t0 && x.t <= t0 + 3000);
+        diag('splitSum', undefined, {
+          n: hit.length, tot: Math.round(hit.reduce((a, x) => a + x.d, 0)),
+          max: hit.length ? Math.round(Math.max(...hit.map((x) => x.d))) : 0
+        });
+      }, 3200);
+      return;
+    }
+    if (w < splitBaseW * SPLIT_CLOSE_RATIO) return;
+    splitOpen = false;
+    splitClosedAt = Date.now();
+    if (w > splitBaseW) splitBaseW = w;
+    diag('splitOff', undefined, { w1: Math.round(w), len: Math.round((splitClosedAt - splitSince) / 1000) });
+    clearTimeout(splitPollTimer);
+    const tick = () => {
+      const why = calmState(splitClosedAt, 600);
+      if (!why) { splitPollTimer = setTimeout(tick, 250); return; }
+      const t0 = performance.now();
+      document.documentElement.classList.remove('lsg-split');
+      diag('splitBlurOff', performance.now() - t0, { wait: Date.now() - splitClosedAt, why });
+    };
+    tick();
+  }
+  function resetSplitProbe() {
+    splitOpen = false;
+    splitBaseW = 0;
+    clearTimeout(splitPollTimer);
+    clearTimeout(splitSumTimer);
+    document.documentElement.classList.remove('lsg-split');
   }
 
   /* ---------- 悬浮球显示 / 隐藏 ---------- */
@@ -556,6 +679,13 @@
       if (lastScroller) lastScroller.removeEventListener('scroll', onScrollerScroll);
       lastScroller = sc;
       sc.addEventListener('scroll', onScrollerScroll, { passive: true });
+      // 分屏探针：观察会话容器宽度，骤减 = 预览分屏打开
+      resetSplitProbe();
+      if (window.ResizeObserver) {
+        if (!splitRO) splitRO = new ResizeObserver((entries) => { for (const en of entries) onSplitWidth(en.contentRect.width); });
+        splitRO.disconnect();
+        splitRO.observe(sc);
+      }
       // 观察范围收窄到会话滚动容器：输入框打字不再产生任何 MutationRecord
       if (msgObserver) {
         msgObserver.disconnect();
@@ -739,6 +869,7 @@
     window.addEventListener('pointerup', endDrag);
     window.addEventListener('pointercancel', endDrag);
     window.addEventListener('resize', () => {
+      lastResizeAt = Date.now();
       if (panelPos) { applyPos(); savePos(); }
       updateDir(); // 默认位置（未拖动过）也随窗口重算展开方向
     });
@@ -993,6 +1124,7 @@
     ensurePanel();
     loadPos(); // 恢复上次保存的面板位置
     initDiag();
+    initFileLinkProbe();
     diag('env', undefined, {
       p: location.pathname.slice(0, 80), ua: String(navigator.userAgent).slice(-60),
       hc: navigator.hardwareConcurrency || 0, dm: navigator.deviceMemory || 0,

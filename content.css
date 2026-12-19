@@ -19,10 +19,13 @@ html.lsg-cv .lsg-near {
 }
 
 /* C. AI 流式输出期间整页关闭模糊层：模糊会随内容逐帧变化反复采样重绘，
-   是长对话掉帧的 GPU 大户。回答停稳 1.2s 后本扩展自动移除该类，玻璃质感恢复
-   （本扩展自己的面板也一并降级，回答结束后一起恢复） */
+   是长对话掉帧的 GPU 大户。回答停稳并等主线程空闲后本扩展自动移除该类，玻璃质感恢复
+   （本扩展自己的面板也一并降级，回答结束后一起恢复）。
+   lsg-split 同理：点击回答里的文件拉开预览分屏期间也临时关闭，分屏关闭且空闲后恢复 */
 html.lsg-streaming,
-html.lsg-streaming * {
+html.lsg-streaming *,
+html.lsg-split,
+html.lsg-split * {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
