@@ -163,14 +163,30 @@
   function msgNodeHit(n) {
     return n.nodeType === 1 && (n.matches(MSG_SEL) || n.querySelector(MSG_SEL));
   }
+  /* 同一批突变里连续记录往往落在同一个文本节点上（流式追加），记住上一次的结果免得反复向上爬 */
+  let memoTarget = null;
+  let memoRoot = null;
+  function msgRootFast(n) {
+    if (n === memoTarget) return memoRoot;
+    const r = msgRootOf(n);
+    memoTarget = n;
+    memoRoot = r;
+    return r;
+  }
   function mutationRelevant(muts) {
     let rel = false;
     for (const m of muts) {
       if (m.type === 'characterData') {
-        const root = msgRootOf(m.target);
+        const root = msgRootFast(m.target);
         if (root) { dirtyMsgEls.add(root); rel = true; }
         continue;
       }
+      /* 变化发生在某条消息内部（流式期间 Gemini 会整段替换 Markdown 子树）：
+         直接把该消息标脏即可，不再用 querySelector 扫描新增/删除的子树——
+         那是一次 O(子树节点数) 的遍历，长回答每秒可达上万节点 */
+      const root = msgRootFast(m.target);
+      if (root) { dirtyMsgEls.add(root); rel = true; continue; }
+      /* 变化发生在消息之外（会话容器层）：只可能是整条消息的增删 */
       let hit = false;
       for (const n of m.addedNodes) {
         if (msgNodeHit(n)) { hit = true; break; }
@@ -180,10 +196,9 @@
           if (msgNodeHit(n)) { hit = true; break; }
         }
       }
-      if (hit) { rel = true; continue; }
-      const root = msgRootOf(m.target);
-      if (root) { dirtyMsgEls.add(root); rel = true; }
+      if (hit) rel = true;
     }
+    memoTarget = null; // 跨批次 DOM 可能已变，缓存作废
     return rel;
   }
 
@@ -329,12 +344,17 @@
         el.style.display = 'none';
       }
     }
-    if (did) updateTrimBadge();
+    if (did) { topRestored = false; updateTrimBadge(); }
   }
 
+  let badgeKey = '';
   function updateTrimBadge() {
     const badge = $('lsg-trim');
     if (!badge) return;
+    // 700ms 巡检会反复调用：状态没变就不碰 DOM，避免无意义的样式/布局失效
+    const key = lastTrimCount + '|' + detached.length + '|' + trimEnabled + '|' + trimMode + '|' + keepLast;
+    if (key === badgeKey) return;
+    badgeKey = key;
     const n = trimmedCount();
     if (n > 0) {
       badge.style.display = '';
@@ -344,13 +364,19 @@
     }
   }
 
+  /* ---------- 滚动状态 ---------- */
+  let lastScrollAt = 0;    // 最近一次滚动时间：滚动中不做快照提取等重活
+  let topRestored = false; // 顶部还原只做一次，避免停在顶部时每个滚动事件都重算
   /* 滚回顶部 → 暂时还原旧消息供查看 */
   function onScrollerScroll() {
     const sc = lastScroller;
     if (!sc) return;
+    lastScrollAt = Date.now();
     if (sc.scrollTop < 80) {
       trimPausedUntil = Date.now() + 15000;
-      restoreAll();
+      if (!topRestored) { topRestored = true; restoreAll(); }
+    } else if (sc.scrollTop > 240) {
+      topRestored = false;
     }
   }
 
@@ -432,10 +458,18 @@
     const streaming = Date.now() - lastMutationAt < 1500;
     saveTimer = setTimeout(() => {
       if (manual) { doSave(true); return; }
-      // 自动存档挪到浏览器空闲帧执行，避开用户正在打字/滚动的关键帧
-      if (window.requestIdleCallback) window.requestIdleCallback(() => doSave(false), { timeout: 2000 });
-      else doSave(false);
+      runSaveWhenCalm();
     }, streaming ? 3500 : 900);
+  }
+  /* 自动存档避开用户正在滚动的时刻：流式期间主线程本就繁忙，滚动中再遍历 DOM 提取文本会直接掉帧；
+     等滚动停稳 400ms 后再挪到浏览器空闲帧执行 */
+  function runSaveWhenCalm() {
+    if (Date.now() - lastScrollAt < 400) { saveTimer = setTimeout(runSaveWhenCalm, 600); return; }
+    if (!window.requestIdleCallback) { doSave(false); return; }
+    window.requestIdleCallback(() => {
+      if (Date.now() - lastScrollAt < 400) runSaveWhenCalm();
+      else doSave(false);
+    }, { timeout: 2000 });
   }
   function scheduleTrim() {
     clearTimeout(trimTimer);
@@ -646,7 +680,7 @@
     $('lsg-search').addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && searchMatches.length) {
         matchPos = (matchPos + 1) % searchMatches.length;
-        jumpTo(searchMatches[matchPos].el);
+        jumpToItem(searchMatches[matchPos]);
       } else if (e.key === 'Escape') {
         e.target.value = '';
         clearTimeout(searchTimer);
@@ -768,6 +802,7 @@
       (us.length ? idOf(us[us.length - 1]) : 0) + '|' + (ms.length ? idOf(ms[ms.length - 1]) : 0);
     if (sig === lastSig) return;
     lastSig = sig;
+    markNearRendered(us, ms);
     ensureScroller(); // 仅消息数变化时重找滚动容器，避免打字后反复 getComputedStyle
     items = us.map((el) => ({ el, text: userText(el) })).filter((x) => x.text);
     const searching = $('lsg-search') && $('lsg-search').value.trim();
@@ -778,6 +813,14 @@
   function rebuildSoon() {
     clearTimeout(rebuildTimer);
     rebuildTimer = setTimeout(rebuildItems, 250);
+  }
+
+  /* 视口跳过渲染的例外：最近 4 轮（8 条）始终保持渲染。
+     流式期间用户上下滚动最频繁的就是底部这一段，不让它们在滚动过程中再做“首次渲染” */
+  const NEAR_COUNT = 4;
+  function markNearRendered(us, ms) {
+    for (let i = 0; i < us.length; i++) us[i].classList.toggle('lsg-near', i >= us.length - NEAR_COUNT);
+    for (let i = 0; i < ms.length; i++) ms[i].classList.toggle('lsg-near', i >= ms.length - NEAR_COUNT);
   }
 
   /* ---------- 启动 ---------- */
@@ -813,9 +856,9 @@
       if (!hadId && chatIdFromUrl()) scheduleSave(true); // 冲flush暂存消息
     }, 700);
 
-    // 流式兜底存档：每 10s 落一次增量，长回答期间页面崩溃也不丢已生成内容
+    // 流式兜底存档：每 10s 落一次增量，长回答期间页面崩溃也不丢已生成内容（用户正在滚动时跳过本轮）
     setInterval(() => {
-      if (dirtySinceSave) doSave(false);
+      if (dirtySinceSave && Date.now() - lastScrollAt >= 400) doSave(false);
     }, 10000);
   }
 

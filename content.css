@@ -12,6 +12,11 @@ html.lsg-cv [data-test-id="user-query"] {
   content-visibility: auto;
   contain-intrinsic-size: auto 180px;
 }
+/* 例外：最近几轮始终保持渲染（由 content.js 打 lsg-near 标记）——
+   AI 回答期间用户上下滚动最频繁的就是底部这一段，不让它们边滚边“首次渲染” */
+html.lsg-cv .lsg-near {
+  content-visibility: visible;
+}
 
 /* C. AI 流式输出期间整页关闭模糊层：模糊会随内容逐帧变化反复采样重绘，
    是长对话掉帧的 GPU 大户。回答停稳 1.2s 后本扩展自动移除该类，玻璃质感恢复
