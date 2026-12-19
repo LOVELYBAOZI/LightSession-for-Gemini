@@ -454,11 +454,15 @@
       }
       drag = null;
     };
+    // ⚡ 与标题栏都可按住拖动。
+    // 双击复位只绑在标题栏上：悬浮球快速连点本身就是「展开/收起」，
+    // 若也绑双击复位，连点第二下会触发 dblclick → resetPos()，
+    // 表现为「收起后再点一下，面板跳回默认位置并展开」。
     [$('lsg-toggle'), $('lsg-head')].forEach((h) => {
-      if (!h) return;
-      h.addEventListener('pointerdown', startDrag);
-      h.addEventListener('dblclick', (ev) => { ev.preventDefault(); resetPos(); }); // 双击复位到默认位置
+      if (h) h.addEventListener('pointerdown', startDrag);
     });
+    const headEl = $('lsg-head');
+    if (headEl) headEl.addEventListener('dblclick', (ev) => { ev.preventDefault(); resetPos(); }); // 双击标题栏复位到默认位置
     window.addEventListener('pointermove', onMove, { passive: true });
     window.addEventListener('pointerup', endDrag);
     window.addEventListener('pointercancel', endDrag);
@@ -538,7 +542,7 @@
     const panel = document.createElement('div');
     panel.id = 'lsg-panel';
     panel.innerHTML = [
-      '<button id="lsg-toggle" data-tip="点击：展开 / 收起面板&#10;点面板外空白处：自动收起&#10;按住：拖动位置（自动记忆）&#10;双击：复位到默认位置">⚡</button>',
+      '<button id="lsg-toggle" data-tip="点击：展开 / 收起面板&#10;点面板外空白处：自动收起&#10;按住：拖动位置（自动记忆）">⚡</button>',
       '<div id="lsg-body">',
       '<div id="lsg-head" data-tip="按住：拖动面板&#10;双击：复位位置&#10;右侧数字＝当前对话提问条数"><span class="lsg-grip">⋮⋮</span><span>提示词索引</span><span id="lsg-count">0</span></div>',
       '<input id="lsg-search" type="text" placeholder="在本次对话中查找…" data-tip="在当前对话内查找（含 AI 回复）&#10;输入关键词列出命中消息&#10;Enter：循环跳到下一条　Esc：清空">',

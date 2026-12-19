@@ -1,4 +1,4 @@
-/* LightSession for Gemini — 侧边面板样式 */
+/* LightSession for Gemini — 侧边面板样式（淡藤紫 · 半透明磨砂） */
 
 #lsg-panel {
   position: fixed;
@@ -10,18 +10,19 @@
 }
 
 #lsg-toggle {
+  box-sizing: border-box;
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  border: none;
-  background: linear-gradient(135deg, #c9dcc9, #93b7a0);
-  color: #2c5545;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: #c4b5fd; /* 纯色悬浮球，整颗同色，不做渐变 */
+  color: #4c1d95;
   font-size: 15px;
   cursor: grab;
-  box-shadow: 0 4px 14px rgba(78, 109, 91, 0.4);
+  box-shadow: 0 4px 14px rgba(60, 40, 110, 0.28);
   flex: none;
 }
-#lsg-toggle:hover { filter: brightness(1.12); }
+#lsg-toggle:hover { filter: brightness(1.06); }
 #lsg-toggle:active { cursor: grabbing; }
 
 #lsg-body {
@@ -30,10 +31,17 @@
   max-height: 66vh;
   display: flex;
   flex-direction: column;
-  background: rgba(248, 244, 234, 0.98); /* 奶白底；已移除 backdrop-filter——模糊层随页面滚动逐帧重算，是掉帧大户 */
-  border: 1px solid rgba(60, 50, 30, 0.12);
+  /* 半透明磨砂：浅藤紫底 68% + 背景模糊。
+     模糊层只在面板展开时绘制；收起状态为 visibility:hidden，不参与渲染，
+     且模糊区域仅 274px 宽，不会出现「大面积 + 随页面滚动」的掉帧问题。 */
+  background: rgba(250, 247, 254, 0.68);
+  -webkit-backdrop-filter: blur(22px) saturate(1.65);
+  backdrop-filter: blur(22px) saturate(1.65);
+  border: 1px solid rgba(255, 255, 255, 0.82);
   border-radius: 14px;
-  box-shadow: 0 12px 40px rgba(31, 41, 35, 0.22);
+  box-shadow:
+    0 18px 44px rgba(60, 40, 110, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
   overflow: hidden;
   /* 打开/收起动画：从按钮所在的角生长 */
   opacity: 0;
@@ -69,22 +77,22 @@
   #lsg-body { transition: none; }
 }
 
-/* 悬浮提示气泡：墨青底 + 米白字，自动显示在控件下方/上方 */
+/* 悬浮提示气泡：深藤紫底 + 浅紫白字，自动显示在控件下方/上方 */
 #lsg-tip {
   position: fixed;
   z-index: 2147483400;
   max-width: 320px;
   padding: 7px 11px;
   border-radius: 9px;
-  background: rgba(43, 58, 49, 0.95);
-  border: 1px solid rgba(125, 164, 136, 0.55);
-  color: #f5efdd;
+  background: rgba(44, 35, 64, 0.95);
+  border: 1px solid rgba(167, 139, 250, 0.45);
+  color: #f5f1ff;
   font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
   font-size: 12px;
   line-height: 1.5;
   white-space: pre-line;
   pointer-events: none;
-  box-shadow: 0 8px 24px rgba(20, 32, 26, 0.35);
+  box-shadow: 0 8px 24px rgba(44, 35, 64, 0.35);
   opacity: 0;
   transform: translateY(4px);
   transition: opacity 0.15s ease, transform 0.15s ease;
@@ -96,7 +104,7 @@
   align-items: center;
   gap: 8px;
   padding: 10px 12px 6px;
-  color: #353b41;
+  color: #2c2340;
   font-size: 13px;
   font-weight: 600;
   cursor: move;
@@ -104,7 +112,7 @@
 }
 .lsg-grip {
   flex: none;
-  color: #a9a598;
+  color: #9a8fb8;
   font-weight: 400;
   font-size: 12px;
   letter-spacing: -3px;
@@ -116,9 +124,9 @@
 #lsg-count {
   margin-left: auto;
   font-size: 11px;
-  color: #6f7680;
+  color: #6f6488;
   font-weight: 400;
-  background: rgba(0, 0, 0, 0.06);
+  background: rgba(139, 92, 246, 0.12);
   border-radius: 999px;
   padding: 2px 8px;
 }
@@ -127,14 +135,14 @@
   margin: 6px 10px;
   padding: 7px 10px;
   border-radius: 8px;
-  border: 1px solid rgba(0, 0, 0, 0.13);
-  background: #ffffff;
-  color: #353b41;
+  border: 1px solid rgba(44, 35, 64, 0.12);
+  background: rgba(255, 255, 255, 0.55);
+  color: #2c2340;
   font-size: 12.5px;
   outline: none;
 }
-#lsg-search:focus { border-color: #7fa98e; }
-#lsg-search::placeholder { color: #a9a598; }
+#lsg-search:focus { border-color: #8b5cf6; }
+#lsg-search::placeholder { color: #9a8fb8; }
 
 #lsg-list {
   overflow-y: auto;
@@ -148,22 +156,22 @@
   padding: 6px 8px;
   border-radius: 8px;
   cursor: pointer;
-  color: #3c4249;
+  color: #3a3350;
   font-size: 12.5px;
   line-height: 1.45;
   align-items: flex-start;
   content-visibility: auto;      /* 视口外的索引行跳过渲染，长列表不卡 */
   contain-intrinsic-size: auto 48px;
 }
-.lsg-item:hover { background: rgba(125, 164, 136, 0.14); color: #2c3a31; }
+.lsg-item:hover { background: rgba(139, 92, 246, 0.12); color: #2c2340; }
 .lsg-num {
   flex: none;
   min-width: 22px;
   text-align: center;
-  color: #4f7a63;
+  color: #5b21b6;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  background: rgba(125, 164, 136, 0.18);
+  background: rgba(139, 92, 246, 0.14);
   border-radius: 6px;
   padding: 1px 4px;
   margin-top: 1px;
@@ -181,9 +189,9 @@
   margin: 0 10px 4px;
   padding: 6px 9px;
   border-radius: 8px;
-  background: rgba(125, 164, 136, 0.14);
-  border: 1px solid rgba(79, 122, 99, 0.4);
-  color: #3e6b54;
+  background: rgba(139, 92, 246, 0.12);
+  border: 1px solid rgba(139, 92, 246, 0.38);
+  color: #5b21b6;
   font-size: 11px;
   line-height: 1.4;
 }
@@ -192,22 +200,22 @@
   display: flex;
   gap: 8px;
   padding: 8px 10px 10px;
-  border-top: 1px solid rgba(60, 50, 30, 0.10);
+  border-top: 1px solid rgba(44, 35, 64, 0.08);
 }
 #lsg-foot button {
   flex: 1;
   padding: 6px 0;
   font-size: 12px;
   border-radius: 8px;
-  border: 1px solid rgba(60, 50, 30, 0.16);
-  background: rgba(255, 255, 255, 0.75);
-  color: #353b41;
+  border: 1px solid rgba(44, 35, 64, 0.12);
+  background: rgba(255, 255, 255, 0.6);
+  color: #2c2340;
   cursor: pointer;
 }
-#lsg-foot button:hover { background: rgba(125, 164, 136, 0.16); }
+#lsg-foot button:hover { background: rgba(139, 92, 246, 0.14); }
 
 .lsg-flash {
-  outline: 2px solid #7fa98e !important;
+  outline: 2px solid #8b5cf6 !important;
   outline-offset: 2px;
   border-radius: 10px;
 }
