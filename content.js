@@ -456,6 +456,20 @@
     });
   }
 
+  /* ---------- 点击面板外的空白处自动收起 ---------- */
+  function initOutsideClick() {
+    const panel = $('lsg-panel');
+    window.addEventListener('click', (e) => {
+      if (panel.classList.contains('lsg-min')) return; // 已收起则不处理
+      if (dragJustMoved) return;                        // 刚拖完的那次 click 不算
+      const t = e.target;
+      if (t && t.nodeType === 1 && (panel.contains(t) || t.closest('#lsg-tip'))) return; // 点在面板/提示气泡内不收起
+      panel.classList.add('lsg-min');
+      $('lsg-toggle').textContent = '⚡';
+      hideTip();
+    }, true); // 捕获阶段：即使页面阻止了冒泡也能收到
+  }
+
   /* ---------- 悬浮提示：自定义气泡，悬停即弹（比原生 title 快且明显） ---------- */
   let tipEl = null;
   let tipTimer = 0;
@@ -512,7 +526,7 @@
     const panel = document.createElement('div');
     panel.id = 'lsg-panel';
     panel.innerHTML = [
-      '<button id="lsg-toggle" data-tip="点击：展开 / 收起面板&#10;按住：拖动位置（自动记忆）&#10;双击：复位到默认位置">⚡</button>',
+      '<button id="lsg-toggle" data-tip="点击：展开 / 收起面板&#10;点面板外空白处：自动收起&#10;按住：拖动位置（自动记忆）&#10;双击：复位到默认位置">⚡</button>',
       '<div id="lsg-body">',
       '<div id="lsg-head" data-tip="按住：拖动面板&#10;双击：复位位置&#10;右侧数字＝当前对话提问条数"><span class="lsg-grip">⋮⋮</span><span>提示词索引</span><span id="lsg-count">0</span></div>',
       '<input id="lsg-search" type="text" placeholder="在本次对话中查找…" data-tip="在当前对话内查找（含 AI 回复）&#10;输入关键词列出命中消息&#10;Enter：循环跳到下一条　Esc：清空">',
@@ -559,6 +573,7 @@
     });
     initDrag();
     initTips(); // 悬停弹出功能说明
+    initOutsideClick(); // 展开状态下点击面板外空白处自动收起
     applyPos(); // 兜底：storage 回调先于面板创建完成时也能恢复位置
     updateDir(); // 未拖动过（默认位置）时也确定展开方向
     updateTrimBadge();
