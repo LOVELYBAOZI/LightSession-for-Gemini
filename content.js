@@ -80,6 +80,7 @@
   let diagBuf = [];
   let diagFlushTimer = 0;
   let streamStartedAt = 0;
+  let lastBusyAt = 0; // 最近一次长动画帧时间：收尾时等主线程空闲再恢复毛玻璃
   function isStreamingNow() { return Date.now() - lastMutationAt < 1500; }
   function diag(kind, d, extra, tAbs) {
     if (!diagOn) return;
@@ -120,6 +121,7 @@
         // 长动画帧：带脚本归因，能区分“扩展的 content.js”和“Gemini 自己的脚本”
         new PerformanceObserver((list) => {
           for (const en of list.getEntries()) {
+            lastBusyAt = Date.now();
             let top = null;
             for (const sc of en.scripts || []) if (!top || sc.duration > top.duration) top = sc;
             const lay = en.styleAndLayoutStart ? Math.max(0, en.startTime + en.duration - en.styleAndLayoutStart) : 0;
@@ -163,24 +165,53 @@
 
   /* ---------- 流式输出期间关闭模糊层 ---------- */
   // 模糊层会随内容逐帧变化反复采样重绘，是长对话掉帧的 GPU 大户；
-  // AI 回答期间给 <html> 加 lsg-streaming，整页 backdrop-filter 临时失效（含本扩展面板），
-  // 停稳 1.2s 后自动恢复玻璃质感。
+  // AI 回答期间给 <html> 加 lsg-streaming，整页 backdrop-filter 临时失效（含本扩展面板）。
+  // 恢复时机不能写死 1.2s：长回答停字后 Gemini 还要做 Markdown/代码高亮/操作按钮挂载，
+  // 此时重新启用整页毛玻璃会和它的收尾渲染叠加成新的长帧。改为轮询等待主线程与滚动都空闲，
+  // 并设硬上限避免玻璃质感长时间不恢复。
   let streamTimer = 0;
+  let blurPollTimer = 0;
+  const BLUR_MIN_AFTER_MUT = 1200; // 最后一次内容变化后至少等待（原固定值）
+  const BLUR_IDLE_MS = 400;        // 连续 400ms 无长动画帧、无滚动，才算空闲
+  const BLUR_HARD_CAP = 8000;      // 距最后一次变化最多 8s 必须恢复
   function markStreaming() {
+    if (!noBlur) return;
     const root = document.documentElement;
-    const t0 = performance.now();
-    if (noBlur && !root.classList.contains('lsg-streaming')) {
+    if (!root.classList.contains('lsg-streaming')) {
       root.classList.add('lsg-streaming');
       streamStartedAt = Date.now();
-      diag('sOn', performance.now() - t0);
+      diag('sOn');
       watchStopButton();
     }
     clearTimeout(streamTimer);
-    streamTimer = setTimeout(() => {
-      const t1 = performance.now();
-      root.classList.remove('lsg-streaming');
-      diag('sOff', performance.now() - t1, { len: Math.round((Date.now() - streamStartedAt) / 1000) });
-    }, 1200);
+    clearTimeout(blurPollTimer);
+    streamTimer = setTimeout(waitBlurCalm, BLUR_MIN_AFTER_MUT);
+  }
+  function waitBlurCalm() {
+    clearTimeout(blurPollTimer);
+    const tick = () => {
+      const now = Date.now();
+      const settled = now - lastMutationAt >= BLUR_MIN_AFTER_MUT;
+      const framesCalm = now - lastBusyAt >= BLUR_IDLE_MS;
+      const scrollCalm = now - lastScrollAt >= BLUR_IDLE_MS;
+      const capped = now - lastMutationAt >= BLUR_HARD_CAP;
+      if (capped || (settled && framesCalm && scrollCalm)) restoreBlur(capped ? 'cap' : 'calm');
+      else blurPollTimer = setTimeout(tick, 250);
+    };
+    tick();
+  }
+  function restoreBlur(why) {
+    clearTimeout(streamTimer);
+    clearTimeout(blurPollTimer);
+    const root = document.documentElement;
+    if (!root.classList.contains('lsg-streaming')) return;
+    const t0 = performance.now();
+    root.classList.remove('lsg-streaming');
+    diag('sOff', performance.now() - t0, {
+      len: Math.round((Date.now() - streamStartedAt) / 1000),
+      wait: Math.round(Date.now() - lastMutationAt), // 距最后一次内容变化的实际恢复延迟
+      why
+    });
   }
 
   /* ---------- 悬浮球显示 / 隐藏 ---------- */
