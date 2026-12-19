@@ -5,15 +5,17 @@ let chats = [];
 
 /* 设置加载 */
 chrome.storage.local.get(
-  { autoCapture: true, trimEnabled: true, keepLast: 60, trimMode: 'hide' },
+  { autoCapture: true, trimEnabled: true, keepLast: 60, trimMode: 'hide', hideBall: false },
   (r) => {
     $('auto').checked = !!r.autoCapture;
     $('trim').checked = !!r.trimEnabled;
     $('keep').value = String(Number(r.keepLast) || 60);
     $('mode').value = r.trimMode === 'detach' ? 'detach' : 'hide';
+    $('hide-ball').checked = !!r.hideBall;
   }
 );
 $('auto').addEventListener('change', () => chrome.storage.local.set({ autoCapture: $('auto').checked }));
+$('hide-ball').addEventListener('change', () => chrome.storage.local.set({ hideBall: $('hide-ball').checked })); // 页面脚本监听 onChanged 即时生效
 $('trim').addEventListener('change', () => chrome.storage.local.set({ trimEnabled: $('trim').checked }));
 $('keep').addEventListener('change', () => chrome.storage.local.set({ keepLast: Number($('keep').value) || 60 }));
 $('mode').addEventListener('change', () => chrome.storage.local.set({ trimMode: $('mode').value }));

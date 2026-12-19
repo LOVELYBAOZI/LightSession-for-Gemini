@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LightSession for Gemini",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Gemini 长对话防卡顿 + 全文阅读：只渲染最近 N 条消息防止页面无响应，提示词索引、全文阅读页、跨对话搜索。数据仅存本地。",
   "permissions": ["storage"],
   "host_permissions": ["https://gemini.google.com/*"],

@@ -18,18 +18,22 @@
   let trimEnabled = true;
   let keepLast = 60;
   let trimMode = 'hide'; // 'hide' | 'detach'
+  let hideBall = false;  // 隐藏页面上的 ⚡ 悬浮球（只能在弹窗设置里恢复）
 
   chrome.storage.local.get(
-    { autoCapture: true, trimEnabled: true, keepLast: 60, trimMode: 'hide' },
+    { autoCapture: true, trimEnabled: true, keepLast: 60, trimMode: 'hide', hideBall: false },
     (r) => {
       autoCapture = !!r.autoCapture;
       trimEnabled = !!r.trimEnabled;
       keepLast = Number(r.keepLast) || 60;
       trimMode = r.trimMode === 'detach' ? 'detach' : 'hide';
+      hideBall = !!r.hideBall;
+      applyHide();
     }
   );
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
+    if ('hideBall' in changes) { hideBall = !!changes.hideBall.newValue; applyHide(); }
     let changed = false;
     if ('autoCapture' in changes) { autoCapture = !!changes.autoCapture.newValue; changed = true; }
     if ('trimEnabled' in changes) { trimEnabled = !!changes.trimEnabled.newValue; changed = true; }
@@ -40,6 +44,14 @@
     if (!trimEnabled) restoreAll();
     applyTrim();
   });
+
+  /* ---------- 悬浮球显示 / 隐藏 ---------- */
+  function applyHide() {
+    const el = $('lsg-panel');
+    if (!el) return;
+    el.classList.toggle('lsg-hidden', hideBall);
+    if (hideBall) hideTip(); // 隐藏时提示气泡不能留在页面上
+  }
 
   /* ---------- 运行状态 ---------- */
   let items = [];            // 提示词索引 {el, text}
@@ -537,6 +549,7 @@
     ].join('');
     document.documentElement.appendChild(panel);
     panel.classList.add('lsg-min'); // 打开页面时默认收起索引面板，不自动展开
+    if (hideBall) panel.classList.add('lsg-hidden'); // 上次设置为隐藏 → 悬浮球不出现
 
     $('lsg-toggle').addEventListener('click', () => {
       if (dragJustMoved) { dragJustMoved = false; return; } // 刚拖动完，不触发展开/收起

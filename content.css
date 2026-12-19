@@ -111,6 +111,7 @@
   padding-right: 1px;
 }
 #lsg-panel.lsg-dragging { user-select: none; }
+#lsg-panel.lsg-hidden { display: none !important; } /* 弹窗设置「隐藏悬浮球」：整块不渲染（覆盖 JS 的行内 display） */
 #lsg-panel.lsg-dragging #lsg-toggle { cursor: grabbing; }
 #lsg-count {
   margin-left: auto;
