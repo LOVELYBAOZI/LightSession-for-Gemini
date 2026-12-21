@@ -82,6 +82,33 @@
   let streamStartedAt = 0;
   let lastBusyAt = 0; // 最近一次长动画帧时间：收尾时等主线程空闲再恢复毛玻璃
   const recentLoaf = []; // 最近的长帧 {t, d}，用于汇总“分屏打开后 3s”的长帧总量
+  // 输入专项聚合（每分钟随 stat 落库后清零）：只记次数/耗时分桶，不记按键内容
+  const KEY_BUCKETS = [16, 50, 100, 300]; // <16 / 16-50 / 50-100 / 100-300 / >=300 ms
+  const keyHist = { c: [0, 0, 0, 0, 0], n: [0, 0, 0, 0, 0] }; // c=中文组词中(isComposing/229)，n=普通按键
+  const keyRegion = { c: 0, p: 0, o: 0 }; // 输入框 / 本扩展面板 / 页面其他位置
+  let keyTotal = 0, keyComp = 0, compStart = 0, compEnd = 0;
+  let mutBatches = 0, mutRecords = 0, mutTimeMs = 0; // observer 全量回调统计（含未达单条日志阈值的快批次）
+  function keyBucketIndex(ms) { for (let i = 0; i < KEY_BUCKETS.length; i++) if (ms < KEY_BUCKETS[i]) return i; return KEY_BUCKETS.length; }
+  function initInputProbe() {
+    // bubble 阶段：窗口 bubble 晚于 Gemini 根节点的事件处理，timeStamp 到现在近似“排队+页面处理”耗时（不含绘制）
+    window.addEventListener('keydown', (e) => {
+      try {
+        const ms = performance.now() - e.timeStamp;
+        const composing = e.isComposing || e.keyCode === 229;
+        keyTotal++;
+        if (composing) keyComp++;
+        keyHist[composing ? 'c' : 'n'][keyBucketIndex(ms)]++;
+        const t = e.target;
+        if (t && t.nodeType === 1) {
+          if (t.closest('#lsg-panel')) keyRegion.p++;
+          else if (t.closest('textarea, input, [contenteditable=""], [contenteditable="true"]')) keyRegion.c++;
+          else keyRegion.o++;
+        } else keyRegion.o++;
+      } catch (x) { /* 忽略统计异常 */ }
+    });
+    document.addEventListener('compositionstart', () => { compStart++; }, true);
+    document.addEventListener('compositionend', () => { compEnd++; }, true);
+  }
   function isStreamingNow() { return Date.now() - lastMutationAt < 1500; }
   function diag(kind, d, extra, tAbs) {
     if (!diagOn) return;
@@ -1125,24 +1152,35 @@
     loadPos(); // 恢复上次保存的面板位置
     initDiag();
     initFileLinkProbe();
+    initInputProbe();
     diag('env', undefined, {
       p: location.pathname.slice(0, 80), ua: String(navigator.userAgent).slice(-60),
       hc: navigator.hardwareConcurrency || 0, dm: navigator.deviceMemory || 0,
       cv: cvEnabled ? 1 : 0, nb: noBlur ? 1 : 0, kp: keepLast, m: trimMode, tr: trimEnabled ? 1 : 0,
+      ver: (function () { try { return chrome.runtime.getManifest().version; } catch (e) { return ''; } })(),
       nodes: document.getElementsByTagName('*').length
     });
-    // 每 60s 记一次规模：DOM 节点数 / 消息数，用来对照“越聊越卡”的拐点
+    // 每 60s 记一次规模与输入聚合：DOM 节点数 / 消息数 / 按键分桶 / observer 全量开销
     setInterval(() => {
       diag('stat', undefined, {
         nodes: document.getElementsByTagName('*').length,
-        u: userEls().length, m: modelEls().length, dt: detached.length, hid: document.hidden ? 1 : 0
+        u: userEls().length, m: modelEls().length, dt: detached.length, hid: document.hidden ? 1 : 0,
+        ce: document.querySelectorAll('[contenteditable]').length,
+        mb: mutBatches, mn: mutRecords, mt: Math.round(mutTimeMs),
+        kt: keyTotal, kc: keyComp, cs: compStart, ce2: compEnd,
+        hc: keyHist.c.slice(), hn: keyHist.n.slice(), kr: [keyRegion.c, keyRegion.p, keyRegion.o]
       });
+      mutBatches = 0; mutRecords = 0; mutTimeMs = 0;
+      keyTotal = 0; keyComp = 0; compStart = 0; compEnd = 0;
+      keyHist.c = [0, 0, 0, 0, 0]; keyHist.n = [0, 0, 0, 0, 0];
+      keyRegion.c = 0; keyRegion.p = 0; keyRegion.o = 0;
     }, 60000);
     // 先建 observer（先挂 body 兜底），ensureScroller 首次运行时再收窄到会话容器
     msgObserver = new MutationObserver((muts) => {
       const t0 = performance.now();
       const rel = mutationRelevant(muts);
       const dt = performance.now() - t0;
+      mutBatches++; mutRecords += muts.length; mutTimeMs += dt;
       if (dt > 2 || muts.length > 300) diag('mut', dt, { n: muts.length, r: rel ? 1 : 0 });
       if (!rel) return; // 无关变化：完全不调度
       lastMutationAt = Date.now();
