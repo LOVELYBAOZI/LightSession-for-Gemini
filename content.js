@@ -84,10 +84,35 @@
   const recentLoaf = []; // 最近的长帧 {t, d}，用于汇总“分屏打开后 3s”的长帧总量
   // 输入专项聚合（每分钟随 stat 落库后清零）：只记次数/耗时分桶，不记按键内容
   const KEY_BUCKETS = [16, 50, 100, 300]; // <16 / 16-50 / 50-100 / 100-300 / >=300 ms
-  const keyHist = { c: [0, 0, 0, 0, 0], n: [0, 0, 0, 0, 0] }; // c=中文组词中(isComposing/229)，n=普通按键
+  const keyHist = { c: [0, 0, 0, 0, 0], n: [0, 0, 0, 0, 0] }; // c=组词标记键(isComposing/229)，n=普通键
   const keyRegion = { c: 0, p: 0, o: 0 }; // 输入框 / 本扩展面板 / 页面其他位置
   let keyTotal = 0, keyComp = 0, compStart = 0, compEnd = 0;
+  let keyRepeat = 0, keyIsComp = 0, key229 = 0; // 长按重复 / 浏览器组词态 / keyCode229（三者可能重叠）
+  const inputTypeHist = [0, 0, 0, 0, 0]; // input 事件：组词 / 普通插入 / 删除 / 粘贴拖拽 / 其他
+  let compDurMs = 0, compMaxMs = 0, compT0 = 0; // 单次组词会话时长合计与峰值
   let mutBatches = 0, mutRecords = 0, mutTimeMs = 0; // observer 全量回调统计（含未达单条日志阈值的快批次）
+  // 打字减压：仅在“输入框内持续按键”后的短窗口内挂 lsg-typing，并延后本扩展的索引/存档调度
+  const TYPING_TAIL = 700;
+  let typingUntil = 0, typingTimer = 0, typingWorkDeferred = false;
+  let typingIdleHook = null;
+  function isUserTyping() { return Date.now() < typingUntil; }
+  function isComposerEl(t) {
+    return !!(t && t.nodeType === 1 && t.closest && t.closest('textarea, input, [contenteditable=""], [contenteditable="true"]'));
+  }
+  function pokeTyping(inComposer) {
+    if (!inComposer) return;
+    typingUntil = Date.now() + TYPING_TAIL;
+    try { document.documentElement.classList.add('lsg-typing'); } catch (e) { /* ignore */ }
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => {
+      typingUntil = 0;
+      try { document.documentElement.classList.remove('lsg-typing'); } catch (e) { /* ignore */ }
+      if (typingWorkDeferred && typeof typingIdleHook === 'function') {
+        typingWorkDeferred = false;
+        try { typingIdleHook(); } catch (e) { /* ignore */ }
+      }
+    }, TYPING_TAIL + 80);
+  }
   function keyBucketIndex(ms) { for (let i = 0; i < KEY_BUCKETS.length; i++) if (ms < KEY_BUCKETS[i]) return i; return KEY_BUCKETS.length; }
   function initInputProbe() {
     // bubble 阶段：窗口 bubble 晚于 Gemini 根节点的事件处理，timeStamp 到现在近似“排队+页面处理”耗时（不含绘制）
@@ -97,17 +122,46 @@
         const composing = e.isComposing || e.keyCode === 229;
         keyTotal++;
         if (composing) keyComp++;
+        if (e.repeat) keyRepeat++;
+        if (e.isComposing) keyIsComp++;
+        if (e.keyCode === 229) key229++;
         keyHist[composing ? 'c' : 'n'][keyBucketIndex(ms)]++;
         const t = e.target;
-        if (t && t.nodeType === 1) {
+        let inComposer = false;
+        if (t && t.nodeType === 1 && t.closest) {
           if (t.closest('#lsg-panel')) keyRegion.p++;
-          else if (t.closest('textarea, input, [contenteditable=""], [contenteditable="true"]')) keyRegion.c++;
+          else if (isComposerEl(t)) { keyRegion.c++; inComposer = true; }
           else keyRegion.o++;
         } else keyRegion.o++;
+        pokeTyping(inComposer);
       } catch (x) { /* 忽略统计异常 */ }
     });
-    document.addEventListener('compositionstart', () => { compStart++; }, true);
-    document.addEventListener('compositionend', () => { compEnd++; }, true);
+    // input 事件带 inputType，能区分拼音组词提交、普通上屏、退格长按、粘贴；只记类别次数
+    window.addEventListener('input', (e) => {
+      try {
+        const it = String(e.inputType || '');
+        if (/composition/i.test(it)) inputTypeHist[0]++;
+        else if (/^delete/.test(it)) inputTypeHist[2]++;
+        else if (/paste|drop/i.test(it)) inputTypeHist[3]++;
+        else if (/^insert/.test(it)) inputTypeHist[1]++;
+        else inputTypeHist[4]++;
+        if (isComposerEl(e.target)) pokeTyping(true);
+      } catch (x) { /* ignore */ }
+    }, true);
+    // 用 window 捕获（比 document 更早），避免页面在捕获链上 stopPropagation 后漏统计
+    window.addEventListener('compositionstart', () => {
+      compStart++; compT0 = performance.now();
+    }, true);
+    window.addEventListener('compositionend', () => {
+      compEnd++;
+      if (compT0) {
+        const d = performance.now() - compT0;
+        compDurMs += d;
+        if (d > compMaxMs) compMaxMs = d;
+        compT0 = 0;
+      }
+      pokeTyping(true);
+    }, true);
   }
   function isStreamingNow() { return Date.now() - lastMutationAt < 1500; }
   function diag(kind, d, extra, tAbs) {
@@ -783,6 +837,7 @@
   /* 自动存档避开用户正在滚动的时刻：流式期间主线程本就繁忙，滚动中再遍历 DOM 提取文本会直接掉帧；
      等滚动停稳 400ms 后再挪到浏览器空闲帧执行 */
   function runSaveWhenCalm() {
+    if (isUserTyping()) { saveTimer = setTimeout(runSaveWhenCalm, 500); return; }
     if (Date.now() - lastScrollAt < 400) { saveTimer = setTimeout(runSaveWhenCalm, 600); return; }
     if (!window.requestIdleCallback) { doSave(false); return; }
     window.requestIdleCallback(() => {
@@ -1153,6 +1208,7 @@
     initDiag();
     initFileLinkProbe();
     initInputProbe();
+    typingIdleHook = () => { rebuildSoon(); scheduleSave(false); };
     diag('env', undefined, {
       p: location.pathname.slice(0, 80), ua: String(navigator.userAgent).slice(-60),
       hc: navigator.hardwareConcurrency || 0, dm: navigator.deviceMemory || 0,
@@ -1168,10 +1224,15 @@
         ce: document.querySelectorAll('[contenteditable]').length,
         mb: mutBatches, mn: mutRecords, mt: Math.round(mutTimeMs),
         kt: keyTotal, kc: keyComp, cs: compStart, ce2: compEnd,
+        rp: keyRepeat, ic: keyIsComp, k2: key229,
+        it: inputTypeHist.slice(), cd: Math.round(compDurMs), cx: Math.round(compMaxMs),
         hc: keyHist.c.slice(), hn: keyHist.n.slice(), kr: [keyRegion.c, keyRegion.p, keyRegion.o]
       });
       mutBatches = 0; mutRecords = 0; mutTimeMs = 0;
       keyTotal = 0; keyComp = 0; compStart = 0; compEnd = 0;
+      keyRepeat = 0; keyIsComp = 0; key229 = 0;
+      inputTypeHist[0] = inputTypeHist[1] = inputTypeHist[2] = inputTypeHist[3] = inputTypeHist[4] = 0;
+      compDurMs = 0; compMaxMs = 0;
       keyHist.c = [0, 0, 0, 0, 0]; keyHist.n = [0, 0, 0, 0, 0];
       keyRegion.c = 0; keyRegion.p = 0; keyRegion.o = 0;
     }, 60000);
@@ -1186,6 +1247,8 @@
       lastMutationAt = Date.now();
       markStreaming(); // 流式期间整页关闭模糊层（可关闭）
       dirtySinceSave = true;
+      // 用户正在输入框打字时，索引重建/存档一律延后到停键，避免和 Gemini 编辑器抢主线程
+      if (isUserTyping()) { typingWorkDeferred = true; return; }
       rebuildSoon();
       scheduleSave(false);
     });
@@ -1211,7 +1274,7 @@
 
     // 流式兜底存档：每 10s 落一次增量，长回答期间页面崩溃也不丢已生成内容（用户正在滚动时跳过本轮）
     setInterval(() => {
-      if (dirtySinceSave && Date.now() - lastScrollAt >= 400) doSave(false);
+      if (dirtySinceSave && Date.now() - lastScrollAt >= 400 && !isUserTyping()) doSave(false);
     }, 10000);
   }
 

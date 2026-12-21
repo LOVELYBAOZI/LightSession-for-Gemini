@@ -30,6 +30,16 @@ html.lsg-split * {
   backdrop-filter: none !important;
 }
 
+/* D. 用户在输入框打字的短窗口内，只降级本扩展自己的悬浮层（不碰 Gemini 元素，避免全局选择器反而引发样式重算）：
+   关闭磨砂采样、过渡和大阴影，停键约 0.8s 后由 content.js 移除该类。面板收起时本就不绘制，影响面很小。 */
+html.lsg-typing #lsg-body,
+html.lsg-typing #lsg-tip {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  transition: none !important;
+  box-shadow: none !important;
+}
+
 #lsg-panel {
   position: fixed;
   right: 14px;
